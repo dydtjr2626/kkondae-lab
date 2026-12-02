@@ -305,9 +305,9 @@ summary{cursor:pointer;font-weight:700;list-style-position:inside}
 .send{display:flex;align-items:center;gap:8px;padding:10px 14px 14px;border-top:1px solid var(--line);background:var(--paper-2)}
 .send input{flex:1;min-width:0;border-radius:999px;padding-inline:16px;background:var(--paper)}
 .send .btn{flex:none;width:42px;height:42px;padding:0;border-radius:50%;font-size:20px;line-height:1}
-.toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:999px;font-size:14px;font-weight:500;z-index:20;
-  max-width:calc(100vw - 32px);text-align:center;box-shadow:0 10px 24px -8px rgba(0,0,0,.5);animation:toast 2.2s both}
-@keyframes toast{0%{opacity:0;transform:translate(-50%,12px)}8%{opacity:1;transform:translate(-50%,0)}86%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,6px)}}
+.toast{position:fixed;left:50%;top:calc(14px + env(safe-area-inset-top,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 12px;border-radius:6px;font-size:13px;font-weight:500;z-index:20;
+  white-space:nowrap;max-width:calc(100vw - 24px);overflow:hidden;text-overflow:ellipsis;text-align:center;box-shadow:0 6px 16px -6px rgba(0,0,0,.45);animation:toast 2.2s both}
+@keyframes toast{0%{opacity:0;transform:translate(-50%,-10px)}8%{opacity:1;transform:translate(-50%,0)}86%{opacity:1;transform:translate(-50%,0)}100%{opacity:0;transform:translate(-50%,-6px)}}
 /* 삼국지 인물 카드 + 일기토 */
 .hero{display:flex;flex-direction:column;align-items:center;gap:8px;margin:2px 0}
 .hero-img{display:block;height:200px;width:auto;max-width:100%;object-fit:contain;filter:drop-shadow(0 8px 6px rgba(var(--sh-c),.28))}
@@ -700,7 +700,7 @@ const RemoteDB=(()=>{
   const colRef=(col,q={})=>({
     doc:id=>docRef(col,id),
     get:async()=>snapOf(await listDocs(col),q),
-    add:async v=>{const id=Date.now().toString(36)+Math.random().toString(36).slice(2,8);await docRef(col,id).set(v);return docRef(col,id)},
+    add:async v=>{const id=Date.now().toString(36)+Math.random().toString(36).slice(2,8);const res=await docRef(col,id).set(v);return Object.assign(docRef(col,id),{res})},
     orderBy:(f,dir)=>colRef(col,{...q,f,dir}),
     limit:n=>colRef(col,{...q,n}),
     onSnapshot:cb=>listen(col,async()=>snapOf(await listDocs(col),q),cb)
@@ -1012,10 +1012,13 @@ function maskBad(text){
 async function say(text){
   text=text.trim(); if(!text) return;
   const clean=maskBad(text), msg={type:'chat',uid:S.uid,name:S.name,t:Date.now()};
-  if(clean!==text){ msg.raw=text.slice(0,300); text=clean; toast('비속어는 ***로 가려집니다. 3회 반복하면 채팅이 2분간 제한됩니다.'); } /* 가리기 전 원문은 서버가 관리자용으로만 보관하고, 다른 사용자에게는 전달하지 않아요 */
+  if(clean!==text){ msg.raw=text.slice(0,300); text=clean; } /* 가리기 전 원문은 서버가 관리자용으로만 보관하고, 다른 사용자에게는 전달하지 않아요 */
   msg.text=text.slice(0,300);
-  try{await msgRef().add(msg)}catch(e){
-    if(e.code==='muted') toast('비속어 반복으로 채팅이 제한되었습니다. '+Math.max(1,Math.ceil(e.retryAfter||60))+'초 뒤에 다시 보낼 수 있습니다.');
+  try{
+    const r=(await msgRef().add(msg)).res;
+    if(msg.raw) toast('잦은 비속어 사용 시 채팅 정지 ( '+((r&&r.strike)||1)+'/'+((r&&r.max)||3)+' )'); /* 서버가 센 횟수 */
+  }catch(e){
+    if(e.code==='muted') toast('채팅 정지 중 ( '+Math.max(1,Math.ceil(e.retryAfter||60))+'초 뒤 가능 )');
     else if(e.code==='banned') toast('이 방에서는 채팅할 수 없습니다.');
     else toast('전송하지 못했습니다');
   }

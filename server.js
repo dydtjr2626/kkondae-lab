@@ -122,14 +122,16 @@ function addSysMsg(room, text) { // 서버가 직접 채팅창에 안내 한 줄
   }
 }
 function addStrike(room, uid) {
-  if (!uid) return;
+  if (!uid) return 0;
   const key = room + "|" + uid, now = Date.now(), e = strikes.get(key) || { times: [], until: 0 };
   e.times = e.times.filter(t => now - t < STRIKE_WINDOW); e.times.push(now);
-  if (e.times.length >= STRIKE_MAX) {
+  const n = e.times.length; // 지금까지 쌓인 횟수(알림에 "1/3"처럼 보여 주려고 돌려줌)
+  if (n >= STRIKE_MAX) {
     e.until = now + MUTE_MS; e.times = [];
     addSysMsg(room, nameOf(room, uid) + "님의 채팅이 " + MUTE_MS / 60000 + "분간 제한되었습니다.");
   }
   strikes.set(key, e);
+  return n;
 }
 function forgetRoom(room) { // 방이 사라지면 그 방의 원문·제한 기록도 함께 지움
   delete db["rooms/" + room + "/raw"]; delete db["rooms/" + room + "/bans"];
@@ -221,9 +223,10 @@ function api(req, r, url) {
         if (op === "set" && kind === "players" && !hasOwn(cur, id) && Object.keys(cur).length >= PLAYER_MAX) return json(r, 403, { error: "room-full" });
       }
       const c = (db[col] = db[col] || {});
+      let strike = 0;
       if (op === "set" || op === "update") {
         c[id] = next;
-        if (badRaw) { const rc = (db["rooms/" + room + "/raw"] = db["rooms/" + room + "/raw"] || {}); rc[id] = badRaw; addStrike(room, actor); }
+        if (badRaw) { const rc = (db["rooms/" + room + "/raw"] = db["rooms/" + room + "/raw"] || {}); rc[id] = badRaw; strike = addStrike(room, actor); }
         if (op === "set" && kind === "msgs") {
           const t = k => Number(c[k] && c[k].t) || 0;
           while (Object.keys(c).length > MSG_MAX) {
@@ -241,7 +244,7 @@ function api(req, r, url) {
       }
       saveSoon();
       notify(room);
-      return json(r, 200, { ok: true });
+      return json(r, 200, strike ? { ok: true, strike, max: STRIKE_MAX } : { ok: true });
     });
   }
 
