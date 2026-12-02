@@ -655,7 +655,7 @@ const RemoteDB=(()=>{
   const api=async(url,body)=>{
     const r=await fetch(url,body?{method:'POST',headers:{'Content-Type':'application/json'},body:typeof body==='string'?body:JSON.stringify(body)}:undefined);
     const j=await r.json().catch(()=>({}));
-    if(!r.ok) throw Object.assign(new Error(j.error||'http'),{code:j.error||String(r.status)});
+    if(!r.ok) throw Object.assign(new Error(j.error||'http'),{code:j.error||String(r.status),retryAfter:j.retryAfter});
     return j;
   };
   /* 쓰기 요청은 누른 순서대로 한 줄로 보냅니다. 빠르게 연달아 눌러도 서버에 순서가 뒤바뀌어 도착하지 않도록 하기 위해서예요.
@@ -803,7 +803,7 @@ async function join(code,packKey,keep){
       await roomRef().doc(S.uid).set({name:nm,joinedAt:Date.now(),round:r,done:false,progress:0,pct:null,scores:[],guesses:[],hist:{},gone:false});
       await msgRef().add({type:'sys',text:nm+'님이 입장했습니다.',t:Date.now()});
     } else if(!keep) await roomRef().doc(S.uid).update({name:nm});
-  }catch(e){S.err='입장하지 못했습니다. 잠시 후 다시 시도해 주십시오. ('+(e.code||'오류')+')';S.room='';render();return}
+  }catch(e){S.err=e.code==='banned'?'이 방에서 내보내져 다시 입장할 수 없습니다.':'입장하지 못했습니다. 잠시 후 다시 시도해 주십시오. ('+(e.code||'오류')+')';S.room='';render();return}
   S.name=S.name.trim().replace(/\s+/g,' ').slice(0,12);lsSet('kd-name',S.name); lsSet('kd-room',S.room); ssSet('kd-room',S.room);
   subscribe();
 }
@@ -904,6 +904,8 @@ function subscribe(){
     render();
   },e=>{S.err='연결이 끊어졌습니다 ('+e.code+')';render()}));
   S.subs.push(roomRef().onSnapshot(s=>{
+    const mineDoc=s.docs.find(d=>d.id===S.uid);
+    if(mineDoc&&mineDoc.data().kicked){ kickedOut(); return } /* 관리자가 내보냈으면 방에서 나가고 안내 */
     S.players=s.docs.map(d=>cleanPlayer({...d.data(),id:d.id})).filter(p=>!p.gone).sort((a,b)=>a.joinedAt-b.joinedAt);
     const m=me(); if(m && isDone(m) && S.step<Q().length){S.step=Q().length;S.answers=m.scores||[];S.guesses=m.guesses||[]}
     /* 새로고침 등으로 풀이 도중 끊겼으면 저장해 둔 지점부터 이어서 */
@@ -1009,9 +1011,14 @@ function maskBad(text){
 
 async function say(text){
   text=text.trim(); if(!text) return;
-  const clean=maskBad(text);
-  if(clean!==text){ text=clean; toast('비속어는 ***로 가려집니다'); }
-  try{await msgRef().add({type:'chat',uid:S.uid,name:S.name,text:text.slice(0,300),t:Date.now()})}catch(e){toast('전송하지 못했습니다')}
+  const clean=maskBad(text), msg={type:'chat',uid:S.uid,name:S.name,t:Date.now()};
+  if(clean!==text){ msg.raw=text.slice(0,300); text=clean; toast('비속어는 ***로 가려집니다. 3회 반복하면 채팅이 2분간 제한됩니다.'); } /* 가리기 전 원문은 서버가 관리자용으로만 보관하고, 다른 사용자에게는 전달하지 않아요 */
+  msg.text=text.slice(0,300);
+  try{await msgRef().add(msg)}catch(e){
+    if(e.code==='muted') toast('비속어 반복으로 채팅이 제한되었습니다. '+Math.max(1,Math.ceil(e.retryAfter||60))+'초 뒤에 다시 보낼 수 있습니다.');
+    else if(e.code==='banned') toast('이 방에서는 채팅할 수 없습니다.');
+    else toast('전송하지 못했습니다');
+  }
 }
 /* 방에 아무도 안 남으면 방 전체(플레이어·채팅·라운드 정보)를 지운다. 서버로 바꿀 때도 doc.delete()만 지원하면 그대로 동작 */
 async function wipeRoom(){
@@ -1028,6 +1035,12 @@ async function leave(){
   ssSet('kd-room','');
   S.subs.forEach(u=>u());S.subs=[];if(S.db&&S.db.closeStreams)S.db.closeStreams();resetLocal();clearInterval(S.chatT);Object.assign(S,{room:'',players:[],msgs:[],meta:null,lastMsgId:null,lastHtml:null,chatT:null,chatRoom:null,chatEnd:null});lsSet('kd-room','');render()}
 
+function kickedOut(){ /* 관리자에게 내보내졌을 때: 서버에 알릴 것 없이 내 화면만 입장 화면으로 */
+  S.subs.forEach(u=>u());S.subs=[];if(S.db&&S.db.closeStreams)S.db.closeStreams();resetLocal();clearInterval(S.chatT);
+  ssSet('kd-room','');lsSet('kd-room','');
+  Object.assign(S,{room:'',players:[],msgs:[],meta:null,lastMsgId:null,lastHtml:null,chatT:null,chatRoom:null,chatEnd:null,err:'관리자에 의해 방에서 내보내졌습니다. 이 방에는 다시 입장할 수 없습니다.'});
+  render();
+}
 /* ---------- 집계 ---------- */
 function kkondaeTalk(uid){
   return S.msgs.filter(m=>m.type==='chat'&&m.uid===uid&&AUTO.test(m.text)).length;

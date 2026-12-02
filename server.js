@@ -60,6 +60,82 @@ function pruneLobby() {
   for (const [k, v] of matched) if (now - v.t > MATCH_MS) matched.delete(k);
 }
 
+// ----- 비속어 감지 (관리자 확인용) -----
+// 사용자 화면은 비속어를 ***로 가려서 보내고(kkondae.html의 maskBad), 가리기 전 원문은 서버에만 따로 보관합니다.
+// 단어 목록과 규칙은 kkondae.html의 BAD_WORDS / maskBad 와 같습니다. 한쪽을 고치면 다른 쪽도 같이 고쳐 주세요.
+// 원문은 rooms/방코드/raw 에 저장되며, /api 는 players·msgs·meta 만 열어 주므로 다른 사용자는 읽을 수 없습니다.
+const BAD_WORDS = [
+  "시발","씨발","씨바","씨팔","시팔","ㅅㅂ","ㅆㅂ","병신","븅신","ㅂㅅ","지랄","ㅈㄹ","좆","존나","개새끼","개색기","쌔끼","씹새","씹년","씹놈","씹할","씹창","썅","쌍년","쌍놈","미친놈","미친년",
+  "느금마","느금","니애미","느그엄마","느그애비","니애비","애미뒤","엠창","앰창","니어미",
+  "섹스","섹드립","야동","자위행위","강간","따먹","창녀","창년",
+  "틀딱","한남충","김치녀","된장녀","맘충","급식충","정박아",
+  "전라디언","홍어족","홍어새끼","광주폭동","518폭동",
+  "노알라","운지천","슨상님","문재앙",
+  "삼일한","보슬아치",
+  "짱깨","짱께","쪽바리","쪽발이","조센징","똥남아","깜둥이","개슬람","개독",
+  "앙기모띠","일베충",
+  "너임마청년",
+  "fuck","shit","bitch","asshole","bastard","slut","whore","cunt","nigger","porn"
+];
+const BAD_EXCEPT = { "시발": /^[점역]/, "개독": /^감/, "삼일한": /^번/ };
+const BAD_STRICT_L = new Set(["시발", "시팔"]);
+function findBad(text) {
+  const low = String(text == null ? "" : text).replace(/[A-Z]/g, c => c.toLowerCase());
+  const idx = []; let norm = "";
+  for (let i = 0; i < low.length; i++) if (/[\p{L}\p{N}]/u.test(low[i])) { idx.push(i); norm += low[i]; }
+  for (const w of BAD_WORDS) {
+    for (let p = norm.indexOf(w); p >= 0; p = norm.indexOf(w, p + 1)) {
+      if (BAD_EXCEPT[w] && BAD_EXCEPT[w].test(norm.slice(p + w.length))) continue;
+      const a = idx[p], b = idx[p + w.length - 1];
+      if (BAD_STRICT_L.has(w) && a > 0 && /[가-힣]/.test(low[a - 1])) continue;
+      if (/\s/.test(low.slice(a, b + 1))) {
+        const okL = a === 0 || /\s/.test(low[a - 1]), okR = w.length >= 3 || b === low.length - 1 || !/[\p{L}\p{N}]/u.test(low[b + 1]);
+        if (!(okL && okR)) continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+function dropRaw(room, id) { // 채팅 한 줄이 사라질 때 보관해 둔 원문도 같이 지움
+  const col = "rooms/" + room + "/raw", c = db[col];
+  if (!c || !hasOwn(c, id)) return;
+  delete c[id];
+  if (!Object.keys(c).length) delete db[col];
+}
+
+// ----- 욕설 반복 제한 / 내보내기 -----
+// 같은 방에서 욕설을 10분 안에 3번 하면 그 사람의 채팅이 2분간 제한됩니다. 관리자가 내보낸 사람은 그 방에 다시 들어올 수 없습니다.
+// 로그인이 없는 서비스라 '사람'은 브라우저가 가진 접속 표시(uid)로만 구분합니다. 새 방이나 다른 브라우저로는 우회될 수 있어요.
+const STRIKE_MAX = 3, STRIKE_WINDOW = 10 * 60 * 1000, MUTE_MS = 2 * 60 * 1000;
+const strikes = new Map(); // "방코드|uid" -> { times: [욕설 시각들], until: 제한이 풀리는 시각 }
+const isBanned = (room, uid) => { const b = db["rooms/" + room + "/bans"]; return !!(b && hasOwn(b, uid)); };
+const muteLeft = (room, uid) => { const e = strikes.get(room + "|" + uid); return e && e.until > Date.now() ? e.until - Date.now() : 0; };
+const nameOf = (room, uid) => { const p = (db["rooms/" + room + "/players"] || {})[uid]; return (p && p.name) || "참가자"; };
+function addSysMsg(room, text) { // 서버가 직접 채팅창에 안내 한 줄을 남김
+  const col = "rooms/" + room + "/msgs", c = (db[col] = db[col] || {});
+  c["sys_" + Date.now().toString(36) + crypto.randomBytes(3).toString("hex")] = { type: "sys", text, t: Date.now() };
+  while (Object.keys(c).length > MSG_MAX) {
+    let min = null; const t = k => Number(c[k] && c[k].t) || 0;
+    for (const k of Object.keys(c)) if (min === null || t(k) < t(min)) min = k;
+    delete c[min]; dropRaw(room, min);
+  }
+}
+function addStrike(room, uid) {
+  if (!uid) return;
+  const key = room + "|" + uid, now = Date.now(), e = strikes.get(key) || { times: [], until: 0 };
+  e.times = e.times.filter(t => now - t < STRIKE_WINDOW); e.times.push(now);
+  if (e.times.length >= STRIKE_MAX) {
+    e.until = now + MUTE_MS; e.times = [];
+    addSysMsg(room, nameOf(room, uid) + "님의 채팅이 " + MUTE_MS / 60000 + "분간 제한되었습니다.");
+  }
+  strikes.set(key, e);
+}
+function forgetRoom(room) { // 방이 사라지면 그 방의 원문·제한 기록도 함께 지움
+  delete db["rooms/" + room + "/raw"]; delete db["rooms/" + room + "/bans"];
+  for (const k of [...strikes.keys()]) if (k.startsWith(room + "|")) strikes.delete(k);
+}
+
 function json(r, code, obj) {
   r.writeHead(code, { "Content-Type": "application/json;charset=utf-8", "Cache-Control": "no-store" });
   r.end(JSON.stringify(obj));
@@ -115,12 +191,26 @@ function api(req, r, url) {
   if (p === "/api/write" && req.method === "POST") {
     return readJson(req, (err, b) => {
       if (err || !b || typeof b !== "object") return json(r, 400, { error: "bad-json" });
-      const { op, col, id, data } = b;
+      const { op, col, id } = b;
+      let data = b.data;
       if (!COL_RE.test(col) || !ID_RE.test(id)) return json(r, 400, { error: "bad-path" });
       if (op !== "delete" && !isObj(data)) return json(r, 400, { error: "bad-data" });
       if (op !== "set" && op !== "update" && op !== "delete") return json(r, 400, { error: "bad-op" });
       const room = col.split("/")[1], kind = col.split("/")[2];
       if (kind === "meta" && id !== "info") return json(r, 400, { error: "bad-path" });
+      // 채팅의 가리기 전 원문(raw)은 문서에서 떼어 서버에만 보관. 비속어가 들어 있는데 가리지 않고 보낸 글도 같이 잡아 둠
+      let badRaw = null;
+      if (kind === "msgs" && op !== "delete" && isObj(data)) {
+        data = Object.assign({}, data);
+        const hasRaw = typeof data.raw === "string";
+        const rawText = hasRaw ? data.raw.slice(0, 300) : String(data.text == null ? "" : data.text);
+        delete data.raw;
+        if (op === "set" && data.type === "chat" && (hasRaw || findBad(rawText))) badRaw = { raw: rawText, t: Number(data.t) || Date.now() };
+      }
+      // 내보내진 사람은 입장·쓰기 불가, 욕설 제한 중인 사람은 채팅 불가
+      const actor = kind === "players" ? id : (kind === "msgs" && op === "set" && isObj(data) && data.type === "chat" ? String(data.uid || "") : "");
+      if (actor && op !== "delete" && isBanned(room, actor)) return json(r, 403, { error: "banned" });
+      if (kind === "msgs" && actor && op === "set") { const left = muteLeft(room, actor); if (left > 0) return json(r, 429, { error: "muted", retryAfter: Math.ceil(left / 1000) }); }
       const cur = db[col] || {};
       let next;
       if (op !== "delete") {
@@ -133,17 +223,21 @@ function api(req, r, url) {
       const c = (db[col] = db[col] || {});
       if (op === "set" || op === "update") {
         c[id] = next;
+        if (badRaw) { const rc = (db["rooms/" + room + "/raw"] = db["rooms/" + room + "/raw"] || {}); rc[id] = badRaw; addStrike(room, actor); }
         if (op === "set" && kind === "msgs") {
           const t = k => Number(c[k] && c[k].t) || 0;
           while (Object.keys(c).length > MSG_MAX) {
             let min = null;
             for (const k of Object.keys(c)) if (min === null || t(k) < t(min)) min = k;
             delete c[min];
+            dropRaw(room, min);
           }
         }
       } else {
         if (hasOwn(c, id)) delete c[id];
+        if (kind === "msgs") dropRaw(room, id);
         if (!Object.keys(c).length) delete db[col];
+        if (!roomExists(room)) forgetRoom(room); // 방이 비면 기록 정리
       }
       saveSoon();
       notify(room);
@@ -232,15 +326,23 @@ function roomSummary(code) {
   const players = Object.keys(pl).map(id => {
     const p = pl[id] || {};
     last = Math.max(last, Number(p.joinedAt) || 0, Number(p.doneAt) || 0);
-    return { id, name: String(p.name || ""), gone: !!p.gone, done: !!p.done, pct: p.pct == null ? null : p.pct, round: p.round || null };
+    return { id, name: String(p.name || ""), gone: !!p.gone, kicked: !!p.kicked, done: !!p.done, pct: p.pct == null ? null : p.pct, round: p.round || null };
   });
   const msgCount = Object.keys(ms).length;
   for (const k in ms) last = Math.max(last, Number(ms[k] && ms[k].t) || 0);
-  return { code, players, msgCount, round: mt.round || null, pack: mt.pack || null, rand: !!mt.rand, last };
+  const rw = db["rooms/" + code + "/raw"] || {};
+  let bad = 0, lastBad = 0;
+  for (const k in rw) { if (!hasOwn(ms, k)) continue; bad++; lastBad = Math.max(lastBad, Number(rw[k] && rw[k].t) || 0); }
+  const bans = db["rooms/" + code + "/bans"] || {};
+  const banned = Object.keys(bans).map(id => ({ id, name: String((bans[id] && bans[id].name) || "참가자") }));
+  const muted = [];
+  for (const [k, e] of strikes) if (k.startsWith(code + "|") && e.until > Date.now()) { const uid = k.slice(code.length + 1); muted.push({ id: uid, name: nameOf(code, uid), left: Math.ceil((e.until - Date.now()) / 1000) }); }
+  return { code, players, msgCount, round: mt.round || null, pack: mt.pack || null, rand: !!mt.rand, last, bad, lastBad, banned, muted };
 }
 function allRoomCodes() { const s = new Set(); for (const k in db) { const c = k.split("/")[1]; if (ROOM_RE.test(c)) s.add(c); } return [...s]; }
 function dropRoom(code) {
   for (const t of ["players", "msgs", "meta"]) delete db["rooms/" + code + "/" + t];
+  forgetRoom(code);
   saveSoon();
   notify(code);
 }
@@ -278,14 +380,19 @@ function admin(req, r, url) {
     return adminJson(r, 200, { ok: true }, { "Set-Cookie": "adm=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0" });
   }
   if (req.method === "GET" && p === "/admin/api/overview") {
-    const rooms = allRoomCodes().map(roomSummary).sort((a, b) => b.last - a.last);
-    return adminJson(r, 200, { rooms, stats: { rooms: rooms.length, roomMax: ROOM_MAX, online: sseCount, queue: queue.length }, now: Date.now() });
+    const rooms = allRoomCodes().map(roomSummary).sort((a, b) => (b.bad > 0) - (a.bad > 0) || (b.bad > 0 ? b.lastBad - a.lastBad : b.last - a.last)); // 욕설이 있는 방을 위로
+    const badRooms = rooms.filter(x => x.bad > 0).length, badMsgs = rooms.reduce((n, x) => n + x.bad, 0);
+    return adminJson(r, 200, { rooms, stats: { rooms: rooms.length, roomMax: ROOM_MAX, online: sseCount, queue: queue.length, badRooms, badMsgs }, now: Date.now() });
   }
   if (req.method === "GET" && p === "/admin/api/room") {
     const code = url.searchParams.get("code") || "";
     if (!ROOM_RE.test(code) || !roomExists(code)) return adminJson(r, 404, { error: "no-room" });
-    const ms = db["rooms/" + code + "/msgs"] || {};
-    const msgs = Object.keys(ms).map(id => ({ id, type: ms[id].type || "", name: String(ms[id].name || ""), text: String(ms[id].text || ""), t: Number(ms[id].t) || 0 })).sort((a, b) => a.t - b.t);
+    const ms = db["rooms/" + code + "/msgs"] || {}, rw = db["rooms/" + code + "/raw"] || {};
+    const msgs = Object.keys(ms).map(id => {
+      const m = { id, type: ms[id].type || "", name: String(ms[id].name || ""), text: String(ms[id].text || ""), t: Number(ms[id].t) || 0 };
+      if (hasOwn(rw, id)) { m.bad = true; m.raw = String(rw[id].raw || ""); } // 비속어가 들어 있던 글: 가리기 전 원문
+      return m;
+    }).sort((a, b) => a.t - b.t);
     return adminJson(r, 200, { room: roomSummary(code), msgs });
   }
   if (post && p === "/admin/api/delete-room") {
@@ -294,6 +401,46 @@ function admin(req, r, url) {
       if (err || !ROOM_RE.test(code)) return adminJson(r, 400, { error: "bad-code" });
       dropRoom(code);
       console.log("admin deleted room", code);
+      return adminJson(r, 200, { ok: true });
+    });
+  }
+  if (post && p === "/admin/api/delete-msg") { // 채팅 한 줄 삭제 (보관해 둔 원문도 함께)
+    return readJson(req, (err, b) => {
+      const code = b && String(b.code || ""), id = b && String(b.id || "");
+      if (err || !ROOM_RE.test(code) || !ID_RE.test(id)) return adminJson(r, 400, { error: "bad-input" });
+      const col = "rooms/" + code + "/msgs", c = db[col];
+      if (!c || !hasOwn(c, id)) return adminJson(r, 404, { error: "no-msg" });
+      delete c[id]; dropRaw(code, id);
+      if (!Object.keys(c).length) delete db[col];
+      saveSoon(); notify(code);
+      console.log("admin deleted message", code, id);
+      return adminJson(r, 200, { ok: true });
+    });
+  }
+  if (post && p === "/admin/api/kick") { // 참가자 내보내기: 이 방에 다시 못 들어오게 막음
+    return readJson(req, (err, b) => {
+      const code = b && String(b.code || ""), id = b && String(b.id || "");
+      if (err || !ROOM_RE.test(code) || !ID_RE.test(id)) return adminJson(r, 400, { error: "bad-input" });
+      const pc = db["rooms/" + code + "/players"], pl = pc && pc[id];
+      if (!pl) return adminJson(r, 404, { error: "no-player" });
+      const name = String(pl.name || "참가자");
+      pc[id] = Object.assign({}, pl, { gone: true, kicked: true }); // 본인 화면이 이 표시를 보고 방에서 나감
+      const bc = (db["rooms/" + code + "/bans"] = db["rooms/" + code + "/bans"] || {});
+      bc[id] = { name, t: Date.now() };
+      addSysMsg(code, name + "님이 관리자에 의해 내보내졌습니다.");
+      saveSoon(); notify(code);
+      console.log("admin kicked", code, id);
+      return adminJson(r, 200, { ok: true });
+    });
+  }
+  if (post && p === "/admin/api/unban") { // 내보내기 해제
+    return readJson(req, (err, b) => {
+      const code = b && String(b.code || ""), id = b && String(b.id || "");
+      if (err || !ROOM_RE.test(code) || !ID_RE.test(id)) return adminJson(r, 400, { error: "bad-input" });
+      const bc = db["rooms/" + code + "/bans"];
+      if (!bc || !hasOwn(bc, id)) return adminJson(r, 404, { error: "no-ban" });
+      delete bc[id]; if (!Object.keys(bc).length) delete db["rooms/" + code + "/bans"];
+      saveSoon();
       return adminJson(r, 200, { ok: true });
     });
   }

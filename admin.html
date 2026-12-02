@@ -36,7 +36,7 @@ input{width:100%;border:1px solid var(--line-2);border-radius:8px;background:var
 .bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .bar h1{font-size:22px}
 .bar .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 .stat{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
 .stat b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}
 .stat span{font-size:12.5px;color:var(--muted)}
@@ -50,10 +50,19 @@ input{width:100%;border:1px solid var(--line-2);border-radius:8px;background:var
 .room .acts{display:flex;gap:6px;margin-left:auto}
 .detail{margin-top:10px;border-top:1px dashed var(--line-2);padding-top:10px;display:flex;flex-direction:column;gap:8px}
 .log{max-height:300px;overflow:auto;background:var(--paper-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.log .m{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
+.log .m .mc{flex:1;min-width:0}
 .log .m b{margin-right:6px}
+.btn.mini{padding:2px 8px;font-size:12px;min-height:26px;line-height:1.3}
+.plist{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:14px}
+.plist .pl{display:inline-flex;gap:6px;align-items:center}
 .log .sys{color:var(--muted)}
+.log .badm{background:var(--stamp-soft);border:1px solid var(--stamp);border-radius:6px;padding:4px 8px;color:var(--ink)}
+.tag.bad{background:var(--stamp);border-color:var(--stamp);color:#fff}
+.stat.bad b{color:var(--stamp)}
+.room.hasbad{border-color:var(--stamp)}
 .empty{text-align:center;color:var(--muted);padding:24px 0}
-@media (max-width:560px){.stats{grid-template-columns:1fr 1fr 1fr}.stat b{font-size:22px}.room .acts{margin-left:0;width:100%}}
+@media (max-width:560px){.stats{grid-template-columns:1fr 1fr}.stat b{font-size:22px}.room .acts{margin-left:0;width:100%}}
 </style>
 </head>
 <body>
@@ -80,6 +89,7 @@ input{width:100%;border:1px solid var(--line-2);border-radius:8px;background:var
       <div class="stat"><b id="sRooms">-</b><span>방 수 (최대 <span id="sMax">-</span>)</span></div>
       <div class="stat"><b id="sOnline">-</b><span>실시간 접속</span></div>
       <div class="stat"><b id="sQueue">-</b><span>랜덤 대기</span></div>
+      <div class="stat bad"><b id="sBad">-</b><span>욕설 감지 (방 <span id="sBadRooms">-</span>개)</span></div>
     </div>
     <div class="bar" style="margin-top:14px">
       <h2 style="font-size:17px">방 목록</h2>
@@ -111,7 +121,7 @@ const clock=t=>new Date(t).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-
 async function load(){
   try{
     const d=await call('/admin/api/overview'); lastNow=d.now;
-    $('sRooms').textContent=d.stats.rooms; $('sMax').textContent=d.stats.roomMax; $('sOnline').textContent=d.stats.online; $('sQueue').textContent=d.stats.queue;
+    $('sRooms').textContent=d.stats.rooms; $('sMax').textContent=d.stats.roomMax; $('sOnline').textContent=d.stats.online; $('sQueue').textContent=d.stats.queue; $('sBad').textContent=d.stats.badMsgs; $('sBadRooms').textContent=d.stats.badRooms;
     $('upd').textContent='갱신 '+clock(d.now);
     $('rooms').innerHTML=d.rooms.length?d.rooms.map(roomHtml).join(''):'<div class="empty">방이 없습니다.</div>';
     open.forEach(c=>{ if(d.rooms.some(r=>r.code===c)) showDetail(c); else open.delete(c) });
@@ -120,9 +130,9 @@ async function load(){
 }
 function roomHtml(r){
   const names=r.players.filter(p=>!p.gone).map(p=>esc(p.name||'(이름 없음)')+(p.done?'(완료)':'')).join(', ')||'<span class="muted">참가자 없음</span>';
-  return `<div class="room" data-code="${esc(r.code)}"><div class="head"><span class="code">${esc(r.code)}</span>
+  return `<div class="room${r.bad?' hasbad':''}" data-code="${esc(r.code)}"><div class="head"><span class="code">${esc(r.code)}</span>
     <span class="names">${names}</span>
-    ${r.rand?'<span class="tag">랜덤</span>':''}<span class="tag">${r.round?r.round+'회차':'회차 없음'}</span><span class="tag">채팅 ${r.msgCount}</span><span class="tag">${ago(r.last)}</span>
+    ${r.bad?`<span class="tag bad">욕설 ${r.bad}</span>`:''}${r.rand?'<span class="tag">랜덤</span>':''}<span class="tag">${r.round?r.round+'회차':'회차 없음'}</span><span class="tag">채팅 ${r.msgCount}</span><span class="tag">${ago(r.last)}</span>
     <span class="acts"><button class="btn ghost" data-view="${esc(r.code)}" type="button">${open.has(r.code)?'닫기':'보기'}</button><button class="btn danger ghost" data-del="${esc(r.code)}" type="button">삭제</button></span></div>
     <div class="detail" hidden></div></div>`;
 }
@@ -130,13 +140,26 @@ async function showDetail(code){
   const box=document.querySelector(`.room[data-code="${CSS.escape(code)}"] .detail`); if(!box) return;
   try{
     const d=await call('/admin/api/room?code='+encodeURIComponent(code));
-    const pl=d.room.players.map(p=>`${esc(p.name||'(이름 없음)')}${p.gone?' (나감)':''}${p.pct!=null?' '+p.pct+'%':''}`).join(' / ')||'참가자 없음';
-    const log=d.msgs.length?d.msgs.map(m=>m.type==='chat'?`<div class="m"><b>${esc(m.name)}</b>${esc(m.text)}</div>`:`<div class="m sys">${esc(m.text)}</div>`).join(''):'<div class="m sys">메시지가 없습니다.</div>';
-    box.innerHTML=`<div class="muted">참가자: ${pl}</div><div class="log">${log}</div>`; box.hidden=false;
+    const kb=(p)=>`<button class="btn danger ghost mini" data-kick="${esc(code)}|${esc(p.id)}" type="button">내보내기</button>`;
+    const pl=d.room.players.filter(p=>!p.kicked).map(p=>`<span class="pl">${esc(p.name||'(이름 없음)')}${p.gone?' (나감)':''}${p.pct!=null?' '+p.pct+'%':''}${p.gone?'':' '+kb(p)}</span>`).join('')||'<span class="muted">참가자 없음</span>';
+    const banned=d.room.banned.length?`<div class="muted">내보낸 사람: ${d.room.banned.map(b=>`${esc(b.name)} <button class="btn ghost mini" data-unban="${esc(code)}|${esc(b.id)}" type="button">해제</button>`).join(' / ')}</div>`:'';
+    const muted=d.room.muted.length?`<div class="err">채팅 제한 중: ${d.room.muted.map(m=>`${esc(m.name)} (${m.left}초)`).join(', ')}</div>`:'';
+    const del=(m)=>`<button class="btn ghost mini" data-delmsg="${esc(code)}|${esc(m.id)}" type="button">삭제</button>`;
+    const log=d.msgs.length?d.msgs.map(m=>m.bad?`<div class="m badm"><span class="mc"><b>${esc(m.name)}</b>${esc(m.raw)} <span class="tag bad">욕설</span>${m.raw!==m.text?` <span class="muted">(상대에게는 "${esc(m.text)}"로 보임)</span>`:` <span class="muted">(가려지지 않고 그대로 보임)</span>`}</span>${del(m)}</div>`:m.type==='chat'?`<div class="m"><span class="mc"><b>${esc(m.name)}</b>${esc(m.text)}</span>${del(m)}</div>`:`<div class="m sys"><span class="mc">${esc(m.text)}</span>${del(m)}</div>`).join(''):'<div class="m sys">메시지가 없습니다.</div>';
+    box.innerHTML=`<div class="plist"><span class="muted">참가자:</span> ${pl}</div>${banned}${muted}<div class="log">${log}</div>`; box.hidden=false;
     const b=box.parentElement.querySelector('[data-view]'); if(b) b.textContent='닫기';
   }catch(e){ if(e.message!=='login') box.innerHTML='<div class="err">방을 불러오지 못했습니다.</div>', box.hidden=false }
 }
 $('rooms').addEventListener('click',async e=>{
+  const dm=e.target.closest('[data-delmsg]'), kk=e.target.closest('[data-kick]'), ub=e.target.closest('[data-unban]');
+  if(dm||kk||ub){
+    const [code,id]=(dm||kk||ub).dataset[dm?'delmsg':kk?'kick':'unban'].split('|');
+    if(kk&&!confirm('이 참가자를 방에서 내보낼까요?\n내보내면 이 방에 다시 입장할 수 없습니다.')) return;
+    if(dm&&!confirm('이 채팅을 삭제할까요?')) return;
+    try{ await call(dm?'/admin/api/delete-msg':kk?'/admin/api/kick':'/admin/api/unban',{code,id}); $('msg').textContent=''; load() }
+    catch(err){ if(err.message!=='login') $('msg').textContent='처리하지 못했습니다.' }
+    return;
+  }
   const v=e.target.closest('[data-view]'), d=e.target.closest('[data-del]');
   if(v){ const c=v.dataset.view, box=v.closest('.room').querySelector('.detail');
     if(open.has(c)){ open.delete(c); box.hidden=true; v.textContent='보기' } else { open.add(c); showDetail(c) } }
