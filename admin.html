@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>꼰대연구소 관리자</title>
+<style>
+:root{
+  --bg:#e5e9f1; --paper:#fbfcfe; --paper-2:#f0f3f9; --ink:#14213d; --muted:#586380; --line:#ccd3e0; --line-2:#aeb8cd;
+  --stamp:#a3121f; --stamp-soft:#fbe0e3; --ok:#0a6e52;
+  --shadow:0 1px 0 rgba(20,33,61,.05),0 8px 20px -12px rgba(20,33,61,.35);
+  --font:'Noto Sans KR',system-ui,-apple-system,'Malgun Gothic',sans-serif; color-scheme:light;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font);font-size:15px;line-height:1.55;padding:20px 16px 40px;word-break:keep-all;overflow-wrap:anywhere}
+h1,h2,h3{margin:0;font-weight:900;letter-spacing:-.01em}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.wrap{max-width:960px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:18px;box-shadow:var(--shadow)}
+.btn{border:1px solid var(--ink);background:var(--ink);color:var(--paper);border-radius:6px;padding:7px 14px;font-weight:700;font-size:14px}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line-2)}
+.btn.danger{background:var(--stamp);border-color:var(--stamp);color:#fff}
+.btn.danger.ghost{background:transparent;color:var(--stamp);border-color:var(--stamp)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn:focus-visible,input:focus-visible{outline:3px solid #2457d6;outline-offset:2px}
+input{width:100%;border:1px solid var(--line-2);border-radius:8px;background:var(--paper-2);padding:10px 12px;min-height:44px}
+.muted{color:var(--muted);font-size:13px}
+.err{color:var(--stamp);font-size:13px;font-weight:700;min-height:1.3em}
+/* 로그인 */
+#login{max-width:380px;margin:8vh auto 0;display:flex;flex-direction:column;gap:12px}
+#login h1{font-size:24px}
+/* 상단 */
+.bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.bar h1{font-size:22px}
+.bar .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.stat{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+.stat b{display:block;font-size:26px;line-height:1.2;font-variant-numeric:tabular-nums}
+.stat span{font-size:12.5px;color:var(--muted)}
+/* 방 목록 */
+.rooms{display:flex;flex-direction:column;gap:10px}
+.room{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+.room .head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.room .code{font-weight:900;font-size:18px;letter-spacing:.12em;font-variant-numeric:tabular-nums}
+.tag{font-size:12px;font-weight:700;padding:1px 8px;border-radius:6px;background:var(--paper-2);border:1px solid var(--line-2);color:var(--muted)}
+.room .names{flex:1;min-width:140px}
+.room .acts{display:flex;gap:6px;margin-left:auto}
+.detail{margin-top:10px;border-top:1px dashed var(--line-2);padding-top:10px;display:flex;flex-direction:column;gap:8px}
+.log{max-height:300px;overflow:auto;background:var(--paper-2);border:1px solid var(--line);border-radius:8px;padding:8px 10px;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.log .m b{margin-right:6px}
+.log .sys{color:var(--muted)}
+.empty{text-align:center;color:var(--muted);padding:24px 0}
+@media (max-width:560px){.stats{grid-template-columns:1fr 1fr 1fr}.stat b{font-size:22px}.room .acts{margin-left:0;width:100%}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <form id="login" class="card" autocomplete="off" hidden>
+    <h1>관리자 로그인</h1>
+    <label class="muted" for="tok">관리자 비밀번호</label>
+    <input id="tok" type="password" autocomplete="off" required>
+    <div class="err" id="loginErr" role="alert"></div>
+    <button class="btn" type="submit" id="loginBtn">로그인</button>
+  </form>
+
+  <div id="app" hidden>
+    <div class="bar">
+      <h1>꼰대연구소 관리자</h1>
+      <div class="row">
+        <span class="muted" id="upd"></span>
+        <button class="btn ghost" id="refresh" type="button">새로고침</button>
+        <button class="btn ghost" id="logout" type="button">로그아웃</button>
+      </div>
+    </div>
+    <div class="stats" style="margin-top:14px">
+      <div class="stat"><b id="sRooms">-</b><span>방 수 (최대 <span id="sMax">-</span>)</span></div>
+      <div class="stat"><b id="sOnline">-</b><span>실시간 접속</span></div>
+      <div class="stat"><b id="sQueue">-</b><span>랜덤 대기</span></div>
+    </div>
+    <div class="bar" style="margin-top:14px">
+      <h2 style="font-size:17px">방 목록</h2>
+      <button class="btn danger ghost" id="delAll" type="button">전체 삭제</button>
+    </div>
+    <div class="err" id="msg" role="alert" style="margin-top:6px"></div>
+    <div class="rooms" id="rooms" style="margin-top:6px"></div>
+  </div>
+
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let timer=null, open=new Set(), lastNow=Date.now();
+
+async function call(path,body){
+  const opt={credentials:'same-origin',headers:{'X-Admin':'1'}};
+  if(body!==undefined){opt.method='POST';opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body)}
+  const r=await fetch(path,opt); const j=await r.json().catch(()=>({}));
+  if(r.status===401&&path!=='/admin/login'){showLogin();throw new Error('login')}
+  if(!r.ok) throw Object.assign(new Error(j.error||'http'),{status:r.status,data:j});
+  return j;
+}
+function showLogin(){ clearInterval(timer); $('app').hidden=true; $('login').hidden=false; $('tok').value=''; $('tok').focus() }
+function showApp(){ $('login').hidden=true; $('app').hidden=false; load(); clearInterval(timer); timer=setInterval(load,10000) }
+const ago=t=>{ if(!t) return '기록 없음'; const s=Math.max(0,Math.round((lastNow-t)/1000)); if(s<60) return s+'초 전'; if(s<3600) return Math.floor(s/60)+'분 전'; if(s<86400) return Math.floor(s/3600)+'시간 전'; return Math.floor(s/86400)+'일 전' };
+const clock=t=>new Date(t).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+
+async function load(){
+  try{
+    const d=await call('/admin/api/overview'); lastNow=d.now;
+    $('sRooms').textContent=d.stats.rooms; $('sMax').textContent=d.stats.roomMax; $('sOnline').textContent=d.stats.online; $('sQueue').textContent=d.stats.queue;
+    $('upd').textContent='갱신 '+clock(d.now);
+    $('rooms').innerHTML=d.rooms.length?d.rooms.map(roomHtml).join(''):'<div class="empty">방이 없습니다.</div>';
+    open.forEach(c=>{ if(d.rooms.some(r=>r.code===c)) showDetail(c); else open.delete(c) });
+    $('delAll').disabled=!d.rooms.length;
+  }catch(e){ if(e.message!=='login') $('msg').textContent='불러오지 못했습니다.' }
+}
+function roomHtml(r){
+  const names=r.players.filter(p=>!p.gone).map(p=>esc(p.name||'(이름 없음)')+(p.done?'(완료)':'')).join(', ')||'<span class="muted">참가자 없음</span>';
+  return `<div class="room" data-code="${esc(r.code)}"><div class="head"><span class="code">${esc(r.code)}</span>
+    <span class="names">${names}</span>
+    ${r.rand?'<span class="tag">랜덤</span>':''}<span class="tag">${r.round?r.round+'회차':'회차 없음'}</span><span class="tag">채팅 ${r.msgCount}</span><span class="tag">${ago(r.last)}</span>
+    <span class="acts"><button class="btn ghost" data-view="${esc(r.code)}" type="button">${open.has(r.code)?'닫기':'보기'}</button><button class="btn danger ghost" data-del="${esc(r.code)}" type="button">삭제</button></span></div>
+    <div class="detail" hidden></div></div>`;
+}
+async function showDetail(code){
+  const box=document.querySelector(`.room[data-code="${CSS.escape(code)}"] .detail`); if(!box) return;
+  try{
+    const d=await call('/admin/api/room?code='+encodeURIComponent(code));
+    const pl=d.room.players.map(p=>`${esc(p.name||'(이름 없음)')}${p.gone?' (나감)':''}${p.pct!=null?' '+p.pct+'%':''}`).join(' / ')||'참가자 없음';
+    const log=d.msgs.length?d.msgs.map(m=>m.type==='chat'?`<div class="m"><b>${esc(m.name)}</b>${esc(m.text)}</div>`:`<div class="m sys">${esc(m.text)}</div>`).join(''):'<div class="m sys">메시지가 없습니다.</div>';
+    box.innerHTML=`<div class="muted">참가자: ${pl}</div><div class="log">${log}</div>`; box.hidden=false;
+    const b=box.parentElement.querySelector('[data-view]'); if(b) b.textContent='닫기';
+  }catch(e){ if(e.message!=='login') box.innerHTML='<div class="err">방을 불러오지 못했습니다.</div>', box.hidden=false }
+}
+$('rooms').addEventListener('click',async e=>{
+  const v=e.target.closest('[data-view]'), d=e.target.closest('[data-del]');
+  if(v){ const c=v.dataset.view, box=v.closest('.room').querySelector('.detail');
+    if(open.has(c)){ open.delete(c); box.hidden=true; v.textContent='보기' } else { open.add(c); showDetail(c) } }
+  if(d){ const c=d.dataset.del; if(!confirm(`방 ${c}을(를) 삭제할까요?\n방 안의 채팅과 참가자 정보가 모두 사라지고 되돌릴 수 없습니다.`)) return;
+    try{ await call('/admin/api/delete-room',{code:c}); open.delete(c); $('msg').textContent=''; load() }catch(err){ if(err.message!=='login') $('msg').textContent='삭제하지 못했습니다.' } }
+});
+$('delAll').onclick=async()=>{
+  const t=prompt('모든 방을 삭제합니다. 되돌릴 수 없습니다.\n계속하려면 "삭제"라고 입력하세요.'); if(t!=='삭제') return;
+  try{ const j=await call('/admin/api/delete-all',{confirm:'DELETE'}); open.clear(); $('msg').textContent=j.deleted+'개 방을 삭제했습니다.'; load() }catch(err){ if(err.message!=='login') $('msg').textContent='삭제하지 못했습니다.' }
+};
+$('refresh').onclick=()=>{ $('msg').textContent=''; load() };
+$('logout').onclick=async()=>{ try{ await call('/admin/logout',{}) }catch(e){} showLogin() };
+$('login').onsubmit=async e=>{
+  e.preventDefault(); $('loginErr').textContent=''; $('loginBtn').disabled=true;
+  try{ await call('/admin/login',{token:$('tok').value}); showApp() }
+  catch(err){
+    $('loginErr').textContent=err.status===429?'시도가 너무 많습니다. '+Math.ceil((err.data.retryAfter||600)/60)+'분 뒤에 다시 시도하십시오.':'비밀번호가 올바르지 않습니다.';
+  }
+  $('loginBtn').disabled=false;
+};
+/* 시작: 이미 로그인된 상태인지 확인 */
+call('/admin/api/overview').then(()=>showApp()).catch(()=>showLogin());
+</script>
+</body>
+</html>

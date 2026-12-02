@@ -203,8 +203,114 @@ function api(req, r, url) {
   return json(r, 404, { error: "not-found" });
 }
 
+// ----- 관리자 (/admin) -----
+// ADMIN_TOKEN 환경 변수가 있을 때만 켜집니다. 없으면 /admin 은 존재하지 않는 주소(404)처럼 동작해요.
+// 사용자 화면(kkondae.html)에는 관리자 링크가 없고, 관리 기능은 /api 와 별개인 /admin/api 로만 제공돼요.
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
+const ADMIN_FILE = path.join(__dirname, "admin.html");
+const SESSION_MS = 12 * 3600 * 1000, FAIL_MAX = 5, BLOCK_MS = 10 * 60 * 1000;
+const sessions = new Map(); // 로그인 세션 id -> 만료 시각 (메모리에만 보관)
+const fails = new Map();    // IP -> { n, until } 로그인 실패 기록
+const sha = s => crypto.createHash("sha256").update(String(s)).digest();
+const clientIp = req => { const x = String(req.headers["x-forwarded-for"] || "").split(",").map(s => s.trim()).filter(Boolean); return x.length ? x[x.length - 1] : req.socket.remoteAddress || "?"; }; // 프록시(Render)가 붙인 마지막 값
+const parseCookies = req => Object.fromEntries(String(req.headers.cookie || "").split(";").map(s => s.trim().split("=")).filter(a => a[0]).map(a => [a[0], a.slice(1).join("=")]));
+const isHttps = req => !!req.socket.encrypted || String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim() === "https";
+const ROOM_RE = /^[A-Z0-9]{3,6}$/;
+function adminJson(r, code, obj, extra) { // 관리자 응답은 검색 노출·캐시를 막음
+  r.writeHead(code, Object.assign({ "Content-Type": "application/json;charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }, extra || {}));
+  r.end(JSON.stringify(obj));
+}
+function adminAuthed(req) {
+  const sid = parseCookies(req).adm, exp = sid && sessions.get(sid);
+  if (!exp) return false;
+  if (exp < Date.now()) { sessions.delete(sid); return false; }
+  return true;
+}
+function roomSummary(code) {
+  const pl = db["rooms/" + code + "/players"] || {}, ms = db["rooms/" + code + "/msgs"] || {}, mt = (db["rooms/" + code + "/meta"] || {}).info || {};
+  let last = 0;
+  const players = Object.keys(pl).map(id => {
+    const p = pl[id] || {};
+    last = Math.max(last, Number(p.joinedAt) || 0, Number(p.doneAt) || 0);
+    return { id, name: String(p.name || ""), gone: !!p.gone, done: !!p.done, pct: p.pct == null ? null : p.pct, round: p.round || null };
+  });
+  const msgCount = Object.keys(ms).length;
+  for (const k in ms) last = Math.max(last, Number(ms[k] && ms[k].t) || 0);
+  return { code, players, msgCount, round: mt.round || null, pack: mt.pack || null, rand: !!mt.rand, last };
+}
+function allRoomCodes() { const s = new Set(); for (const k in db) { const c = k.split("/")[1]; if (ROOM_RE.test(c)) s.add(c); } return [...s]; }
+function dropRoom(code) {
+  for (const t of ["players", "msgs", "meta"]) delete db["rooms/" + code + "/" + t];
+  saveSoon();
+  notify(code);
+}
+function admin(req, r, url) {
+  if (!ADMIN_TOKEN) { r.writeHead(404); return r.end("404"); }
+  const p = url.pathname.replace(/\/+$/, "") || "/";
+  if (req.method === "GET" && p === "/admin") { // 로그인 화면과 관리 화면이 들어 있는 페이지 (비밀 정보 없음)
+    r.writeHead(200, { "Content-Type": "text/html;charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer" });
+    return fs.createReadStream(ADMIN_FILE).on("error", () => r.destroy()).pipe(r);
+  }
+  if (req.method === "HEAD") { r.writeHead(404); return r.end(); }
+  const post = req.method === "POST";
+  if (post && req.headers["x-admin"] !== "1") return adminJson(r, 403, { error: "forbidden" }); // 다른 사이트에서 몰래 보낸 요청 막기
+  if (post && p === "/admin/login") {
+    const ip = clientIp(req), f = fails.get(ip) || { n: 0, until: 0 };
+    if (f.until > Date.now()) return adminJson(r, 429, { error: "blocked", retryAfter: Math.ceil((f.until - Date.now()) / 1000) });
+    return readJson(req, (err, b) => {
+      if (err || !b) return adminJson(r, 400, { error: "bad-json" });
+      if (!crypto.timingSafeEqual(sha(b.token || ""), sha(ADMIN_TOKEN))) {
+        f.n++; if (f.n >= FAIL_MAX) { f.until = Date.now() + BLOCK_MS; f.n = 0; }
+        fails.set(ip, f);
+        console.log("admin login failed from", ip);
+        return adminJson(r, 401, { error: "wrong" });
+      }
+      fails.delete(ip);
+      const sid = crypto.randomBytes(24).toString("hex");
+      sessions.set(sid, Date.now() + SESSION_MS);
+      for (const [k, v] of sessions) if (v < Date.now()) sessions.delete(k);
+      return adminJson(r, 200, { ok: true }, { "Set-Cookie": "adm=" + sid + "; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=" + SESSION_MS / 1000 + (isHttps(req) ? "; Secure" : "") });
+    });
+  }
+  if (!adminAuthed(req)) return adminJson(r, 401, { error: "login" });
+  if (post && p === "/admin/logout") {
+    sessions.delete(parseCookies(req).adm);
+    return adminJson(r, 200, { ok: true }, { "Set-Cookie": "adm=; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=0" });
+  }
+  if (req.method === "GET" && p === "/admin/api/overview") {
+    const rooms = allRoomCodes().map(roomSummary).sort((a, b) => b.last - a.last);
+    return adminJson(r, 200, { rooms, stats: { rooms: rooms.length, roomMax: ROOM_MAX, online: sseCount, queue: queue.length }, now: Date.now() });
+  }
+  if (req.method === "GET" && p === "/admin/api/room") {
+    const code = url.searchParams.get("code") || "";
+    if (!ROOM_RE.test(code) || !roomExists(code)) return adminJson(r, 404, { error: "no-room" });
+    const ms = db["rooms/" + code + "/msgs"] || {};
+    const msgs = Object.keys(ms).map(id => ({ id, type: ms[id].type || "", name: String(ms[id].name || ""), text: String(ms[id].text || ""), t: Number(ms[id].t) || 0 })).sort((a, b) => a.t - b.t);
+    return adminJson(r, 200, { room: roomSummary(code), msgs });
+  }
+  if (post && p === "/admin/api/delete-room") {
+    return readJson(req, (err, b) => {
+      const code = b && String(b.code || "");
+      if (err || !ROOM_RE.test(code)) return adminJson(r, 400, { error: "bad-code" });
+      dropRoom(code);
+      console.log("admin deleted room", code);
+      return adminJson(r, 200, { ok: true });
+    });
+  }
+  if (post && p === "/admin/api/delete-all") {
+    return readJson(req, (err, b) => {
+      if (err || !b || b.confirm !== "DELETE") return adminJson(r, 400, { error: "confirm" });
+      const codes = allRoomCodes(); codes.forEach(dropRoom);
+      console.log("admin deleted all rooms:", codes.length);
+      return adminJson(r, 200, { ok: true, deleted: codes.length });
+    });
+  }
+  return adminJson(r, 404, { error: "not-found" });
+}
+
 http.createServer((q, r) => {
   let url; try { url = new URL(q.url || "/", "http://localhost"); } catch (e) { r.writeHead(400); return r.end(); }
+  if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return admin(q, r, url);
   if (url.pathname.startsWith("/api/")) return api(q, r, url);
   if (q.method !== "GET" && q.method !== "HEAD") { r.writeHead(405); return r.end(); }
   if (url.pathname === "/logo.png") { // 로고 이미지 (배경 투명)
